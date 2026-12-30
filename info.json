@@ -1,9 +1,9 @@
 {
   "name": "automation-checklist",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Automation Checklist",
   "author": "Mark White-Robinson",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.1"],
-  "description": "Build a personal checklist of items and fluids, track live production rates across surfaces, and set optional production targets."
+  "description": "Track automation goals, production history and stock across surfaces. Find producing machines and pin them on the map."
 }

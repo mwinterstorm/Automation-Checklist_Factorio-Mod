@@ -1,3 +1,6 @@
+local production = require("production")
+local navigation = require("navigation")
+
 local FRAME = "ac_main_frame"
 local TOGGLE = "ac-toggle-gui"
 local L = "automation-checklist."
@@ -24,10 +27,6 @@ local UNITS = {
 }
 
 local MODES = { "mode-machine", "mode-rate", "mode-both" }
-local MACHINE_TYPES = { "assembling-machine", "furnace", "mining-drill", "offshore-pump" }
-local MACHINE_CACHE_TICKS = 600
-local DIRTY_CACHE_TICKS = 180
-
 local function initialize()
   storage.players = storage.players or {}
   storage.machine_counts = {}
@@ -40,13 +39,6 @@ local function player_data(player)
     storage.players[player.index] = data
   end
   return data
-end
-
-local function entry_key(kind, name, quality)
-  if kind == "fluid" then
-    return "fluid:" .. name
-  end
-  return "item:" .. name .. ":" .. (quality or "normal")
 end
 
 local function entry_prototype(entry)
@@ -67,115 +59,6 @@ local function entry_caption(entry, prototype)
   return name
 end
 
-local function scan_machines(force, surface)
-  local counts = {}
-  for _, entity in pairs(surface.find_entities_filtered{ force = force, type = MACHINE_TYPES }) do
-    if entity.type == "offshore-pump" then
-      local fluid = entity.get_fluid_source_fluid()
-      if fluid then
-        local key = entry_key("fluid", fluid)
-        counts[key] = (counts[key] or 0) + 1
-      end
-    else
-      local products
-      local quality = "normal"
-
-      if entity.type == "mining-drill" then
-        local target = entity.mining_target
-        if target then
-          products = target.prototype.mineable_properties.products
-        end
-      else
-        local recipe, recipe_quality = entity.get_recipe()
-        if recipe then
-          products = recipe.products
-          quality = recipe_quality and recipe_quality.name or "normal"
-        elseif entity.type == "furnace" then
-          local previous = entity.previous_recipe
-          if previous then
-            local previous_recipe = previous.name
-            if type(previous_recipe) == "string" then
-              previous_recipe = prototypes.recipe[previous_recipe]
-            end
-            products = previous_recipe and previous_recipe.products
-            quality = previous.quality or "normal"
-            if type(quality) ~= "string" then
-              quality = quality.name
-            end
-          end
-        end
-      end
-
-      if products then
-        local seen = {}
-        for _, product in pairs(products) do
-          local key = entry_key(product.type, product.name, quality)
-          if not seen[key] then
-            counts[key] = (counts[key] or 0) + 1
-            seen[key] = true
-          end
-        end
-      end
-    end
-  end
-  return counts
-end
-
-local function machine_counts(force, surface)
-  local force_cache = storage.machine_counts[force.index]
-  if not force_cache then
-    force_cache = {}
-    storage.machine_counts[force.index] = force_cache
-  end
-
-  local record = force_cache[surface.index]
-  local lifetime = record and record.dirty and DIRTY_CACHE_TICKS or MACHINE_CACHE_TICKS
-  if not record or game.tick - record.tick >= lifetime then
-    record = { tick = game.tick, counts = scan_machines(force, surface) }
-    force_cache[surface.index] = record
-  end
-  return record.counts
-end
-
-local function selected_surfaces(surface_index)
-  if surface_index == 0 then
-    return game.surfaces
-  end
-  local surface = game.get_surface(surface_index)
-  return surface and { surface } or game.surfaces
-end
-
-local function make_sources(force, surface_index)
-  local sources = {}
-  for _, surface in pairs(selected_surfaces(surface_index)) do
-    sources[#sources + 1] = {
-      counts = machine_counts(force, surface),
-      item = force.get_item_production_statistics(surface),
-      fluid = force.get_fluid_production_statistics(surface)
-    }
-  end
-  return sources
-end
-
-local function measure(entry, sources, precision)
-  local id = entry.name
-  if entry.kind == "item" then
-    id = { name = entry.name, quality = entry.quality }
-  end
-
-  local machines, rate = 0, 0
-  for _, source in ipairs(sources) do
-    machines = machines + (source.counts[entry.key] or 0)
-    rate = rate + source[entry.kind].get_flow_count{
-      name = id,
-      category = "input",
-      precision_index = precision,
-      count = false
-    }
-  end
-  return machines, rate
-end
-
 local function format_rate(rate_per_minute, unit)
   local value = string.format("%.4g", rate_per_minute / unit.per_minute)
   if unit.belt then
@@ -190,31 +73,118 @@ local function is_checked(mode, machines, rate, target)
   return meets_mode and (not target or rate >= target.per_minute)
 end
 
+local COLUMNS = {
+  { width = 24 },
+  { width = 198, name = "item-column" },
+  { width = 66, name = "machine-column", tooltip = "machine-tooltip" },
+  { width = 100, name = "rate-column" },
+  { width = 120, name = "history-column", tooltip = "history-tooltip" },
+  { width = 76, name = "inventory-column", tooltip = "inventory-tooltip" },
+  { width = 76, name = "logistics-column", tooltip = "logistics-tooltip" },
+  { width = 104, name = "target-column" },
+  { width = 52, name = "map-column", tooltip = "map-tooltip" },
+  { width = 26 }
+}
+
+local function row_flow(parent, name)
+  local row = parent.add{ type = "flow", name = name, direction = "horizontal" }
+  row.style.vertical_align = "center"
+  row.style.horizontal_spacing = 8
+  return row
+end
+
+local function column(parent, index, name)
+  local cell = parent.add{ type = "flow", name = name }
+  cell.style.vertical_align = "center"
+  cell.style.width = COLUMNS[index].width
+  return cell
+end
+
+local function arrange_rows(list, incomplete, completed, count)
+  list.ac_incomplete.caption = { L .. "incomplete", #incomplete }
+  list.ac_completed.caption = { L .. "completed", #completed }
+  list.ac_no_incomplete.visible = #incomplete == 0
+  list.ac_no_completed.visible = #completed == 0
+
+  local ordered = { list.ac_columns, list.ac_incomplete, list.ac_no_incomplete }
+  for _, row in ipairs(incomplete) do ordered[#ordered + 1] = row end
+  ordered[#ordered + 1] = list.ac_completed
+  ordered[#ordered + 1] = list.ac_no_completed
+  for _, row in ipairs(completed) do ordered[#ordered + 1] = row end
+
+  local children = list.children
+  local positions = {}
+  for index, child in ipairs(children) do positions[child.index] = index end
+  for index, child in ipairs(ordered) do
+    local old_index = positions[child.index]
+    if old_index ~= index then
+      list.swap_children(index, old_index)
+      local displaced = children[index]
+      children[index], children[old_index] = child, displaced
+      positions[child.index], positions[displaced.index] = index, old_index
+    end
+  end
+
+  list.ac_completed.style.top_margin = #incomplete > 0 and 12 or 5
+  list.ac_columns.visible = count > 0
+end
+
+local function update_history(graph, entry, statistics, window, unit, series)
+  local values, peak = {}, 0
+  if #statistics > 0 then
+    values, peak = production.history(entry, statistics, window[2])
+  end
+  for index, bar in ipairs(graph.children) do
+    local value = values[index] or 0
+    bar.opacity = value > 0 and 1 or 0
+    bar.style.height = value > 0 and math.max(1, math.floor(value / peak * 28 + 0.5)) or 1
+    bar.tooltip = value > 0 and { L .. "history-bar", format_rate(value, unit) } or ""
+  end
+  graph.tooltip = { L .. "history-peak", window[1], format_rate(peak, unit) }
+  graph.tags = { tick = game.tick, series = series, active = #statistics > 0 }
+  graph.visible = true
+end
+
 local function update_rows(player)
   local frame = player.gui.screen[FRAME]
-  if not frame then return end
+  if not (frame and frame.ac_content.visible) then return end
 
   local data = player_data(player)
-  local rows = frame.ac_content.ac_scroll.ac_rows
-  local checked = 0
-  local sources
-  local precision = WINDOWS[data.window][2]
+  local list = frame.ac_content.ac_scroll.ac_list
+  local incomplete, completed, pending = {}, {}, {}
+  local window = WINDOWS[data.window]
   local unit = UNITS[data.unit]
+  local sources, networks
+  local character = player.character
+  local inventory = character and character.get_main_inventory() or player.get_main_inventory()
+  local series = player.force.index .. ":" .. data.surface .. ":" .. data.window .. ":" .. data.unit
 
   for index, entry in ipairs(data.items) do
-    local machines, rate = 0, 0
-    if entry_prototype(entry) then
-      sources = sources or make_sources(player.force, data.surface)
-      machines, rate = measure(entry, sources, precision)
+    local machines, rate, statistics = 0, 0, {}
+    local held, logistics
+    local available = entry_prototype(entry)
+    if available then
+      sources = sources or production.sources(player.force, data.surface)
+      machines, rate, statistics = production.measure(entry, sources, window[2])
+      if entry.kind == "item" then
+        networks = networks or production.logistic_networks(player.force, sources)
+        held, logistics = production.stock(entry, inventory, networks)
+      end
     end
 
+    local row = list["ac_row_" .. index]
     local done = is_checked(data.mode, machines, rate, entry.target)
-    if done then checked = checked + 1 end
-    rows["ac_done_" .. index].state = done
-    rows["ac_machines_" .. index].caption = tostring(machines)
+    local section = done and completed or incomplete
+    section[#section + 1] = row
+    row.ac_check.ac_done.state = done
+    row.ac_machines.ac_value.caption = tostring(machines)
+    row.ac_inventory.ac_value.caption = held and tostring(held) or "—"
+    row.ac_logistics.ac_value.caption = logistics and tostring(logistics) or "—"
+    row.ac_map.ac_view.enabled = machines > 0 or rate > 0
 
-    local live = rows["ac_rate_" .. index]
-    live.caption = format_rate(rate, entry.kind == "fluid" and unit.belt and UNITS[1] or unit)
+    local live = row.ac_rate.ac_value
+    local row_unit = entry.kind == "fluid" and unit.belt and UNITS[1] or unit
+    live.caption = format_rate(rate, row_unit)
     live.tooltip = {
       L .. "rate-tooltip",
       string.format("%.6g", rate / 60),
@@ -230,85 +200,138 @@ local function update_rows(player)
     end
 
     local target = entry.target
-    rows["ac_goal_" .. index].caption = target
+    row.ac_target.ac_goal.caption = target
       and { L .. UNITS[target.unit].format, tostring(target.amount) }
       or { L .. "set-target" }
+
+    local graph = row.ac_history.ac_graph
+    local previous = graph.tags
+    if previous.series ~= series then graph.visible = false end
+    if #statistics == 0 then
+      if previous.series ~= series or previous.active then
+        update_history(graph, entry, statistics, window, row_unit, series)
+      end
+    elseif previous.series ~= series or not previous.active
+      or game.tick - previous.tick >= (data.window == 1 and 60 or 180) then
+      pending[#pending + 1] = {
+        graph = graph, entry = entry, statistics = statistics, unit = row_unit,
+        tick = previous.series == series and previous.tick or -1
+      }
+    end
   end
 
-  frame.ac_titlebar.ac_title.caption = { L .. "title", checked, #data.items }
+  -- Bound sampling work for long lists and update the oldest graphs first.
+  table.sort(pending, function(left, right)
+    if left.tick ~= right.tick then return left.tick < right.tick end
+    return left.entry.key < right.entry.key
+  end)
+  local work = 0
+  for _, job in ipairs(pending) do
+    update_history(job.graph, job.entry, job.statistics, window, job.unit, series)
+    work = work + #job.statistics
+    if work >= 10 then break end
+  end
+
+  arrange_rows(list, incomplete, completed, #data.items)
+  frame.ac_titlebar.ac_title.caption = { L .. "title", #completed, #data.items }
+end
+
+local function add_value(row, index, name, tooltip)
+  local label = column(row, index, name).add{ type = "label", name = "ac_value", tooltip = tooltip }
+  label.style.maximal_width = COLUMNS[index].width
+end
+
+local function build_row(list, entry, index)
+  local row = row_flow(list, "ac_row_" .. index)
+  column(row, 1, "ac_check").add{
+    type = "checkbox", name = "ac_done", state = false, ignored_by_interaction = true
+  }
+
+  local product = column(row, 2, "ac_product")
+  local prototype = entry_prototype(entry)
+  local caption = entry_caption(entry, prototype)
+  if prototype then
+    local icon = product.add{
+      type = "sprite-button",
+      style = "slot_button",
+      sprite = entry.kind .. "/" .. entry.name,
+      elem_tooltip = {
+        type = entry.kind == "item" and "item-with-quality" or "fluid",
+        name = entry.name,
+        quality = entry.quality
+      }
+    }
+    icon.style.size = 28
+    if entry.quality and entry.quality ~= "normal" then icon.quality = entry.quality end
+  end
+  local name = product.add{
+    type = "label", caption = caption,
+    tooltip = prototype and caption or { L .. "missing-prototype" }
+  }
+  name.style.maximal_width = COLUMNS[2].width - 34
+
+  add_value(row, 3, "ac_machines", { L .. "machine-tooltip" })
+  add_value(row, 4, "ac_rate")
+
+  local history = column(row, 5, "ac_history")
+  history.style.height = 30
+  local graph = history.add{ type = "flow", name = "ac_graph", direction = "horizontal" }
+  graph.style.height = 28
+  graph.style.vertical_align = "bottom"
+  graph.style.horizontal_spacing = 1
+  for _ = 1, production.history_bars do
+    local bar = graph.add{
+      type = "sprite", sprite = "ac_production_bar", style = "ac_production_bar", resize_to_sprite = false
+    }
+    bar.style.width = 5
+    bar.style.height = 1
+    bar.opacity = 0
+  end
+
+  add_value(row, 6, "ac_inventory", { L .. "inventory-tooltip" })
+  add_value(row, 7, "ac_logistics", { L .. "logistics-tooltip" })
+
+  local target = column(row, 8, "ac_target").add{
+    type = "button", name = "ac_goal", tooltip = { L .. "target-tooltip" },
+    tags = { ac_action = "edit_target", key = entry.key }
+  }
+  target.style.maximal_width = COLUMNS[8].width
+  column(row, 9, "ac_map").add{
+    type = "button", name = "ac_view", caption = { L .. "map-button" }, tooltip = { L .. "map-tooltip" },
+    tags = { ac_action = "map_open", key = entry.key }
+  }
+  column(row, 10).add{
+    type = "sprite-button", style = "mini_tool_button_red", sprite = "utility/trash",
+    tooltip = { L .. "remove" }, tags = { ac_action = "remove", key = entry.key }
+  }
 end
 
 local function rebuild_rows(player)
   local content = player.gui.screen[FRAME].ac_content
-  local rows = content.ac_scroll.ac_rows
+  local list = content.ac_scroll.ac_list
   local items = player_data(player).items
-  rows.clear()
+  list.clear()
   content.ac_empty.visible = #items == 0
   content.ac_scroll.visible = #items > 0
 
-  if #items > 0 then
-    rows.add{ type = "empty-widget" }
-    for _, column in ipairs{ "item-column", "machine-column", "rate-column", "target-column" } do
-      rows.add{ type = "label", caption = { L .. column }, style = "bold_label" }
-    end
-    rows.add{ type = "empty-widget" }
-  end
-
-  for index, entry in ipairs(items) do
-    rows.add{ type = "checkbox", name = "ac_done_" .. index, state = false, ignored_by_interaction = true }
-
-    local product = rows.add{ type = "flow", direction = "horizontal" }
-    product.style.vertical_align = "center"
-    local prototype = entry_prototype(entry)
-    local caption = entry_caption(entry, prototype)
-    if prototype then
-      local icon = product.add{
-        type = "sprite-button",
-        style = "slot_button",
-        sprite = entry.kind .. "/" .. entry.name,
-        elem_tooltip = {
-          type = entry.kind == "item" and "item-with-quality" or "fluid",
-          name = entry.name,
-          quality = entry.quality
-        }
+  local header = row_flow(list, "ac_columns")
+  for index, definition in ipairs(COLUMNS) do
+    local cell = column(header, index)
+    if definition.name then
+      cell.add{
+        type = "label", caption = { L .. definition.name }, style = "bold_label",
+        tooltip = definition.tooltip and { L .. definition.tooltip }
       }
-      icon.style.size = 28
-      if entry.quality and entry.quality ~= "normal" then
-        icon.quality = entry.quality
-      end
     end
-    local name = product.add{
-      type = "label",
-      caption = caption,
-      tooltip = prototype and caption or { L .. "missing-prototype" }
-    }
-    name.style.maximal_width = 185
-
-    local machines = rows.add{
-      type = "label", name = "ac_machines_" .. index, tooltip = { L .. "machine-tooltip" }
-    }
-    machines.style.horizontal_align = "right"
-
-    local rate = rows.add{ type = "label", name = "ac_rate_" .. index }
-    rate.style.minimal_width = 82
-    rate.style.horizontal_align = "right"
-
-    rows.add{
-      type = "button",
-      name = "ac_goal_" .. index,
-      tooltip = { L .. "target-tooltip" },
-      tags = { ac_action = "edit_target", key = entry.key }
-    }
-
-    rows.add{
-      type = "sprite-button",
-      style = "mini_tool_button_red",
-      sprite = "utility/trash",
-      tooltip = { L .. "remove" },
-      tags = { ac_action = "remove", key = entry.key }
-    }
   end
 
+  for _, section in ipairs{ "incomplete", "completed" } do
+    local header = list.add{ type = "label", name = "ac_" .. section, style = "subheader_caption_label" }
+    header.style.top_margin = 5
+    list.add{ type = "label", name = "ac_no_" .. section, caption = { L .. "section-empty" } }
+  end
+
+  for index, entry in ipairs(items) do build_row(list, entry, index) end
   update_rows(player)
 end
 
@@ -352,6 +375,7 @@ local function build_gui(player)
   for _, action in ipairs{ "refresh", "close" } do
     titlebar.add{
       type = "sprite-button",
+      name = "ac_" .. action,
       style = "frame_action_button",
       sprite = "utility/" .. action,
       tooltip = { L .. action },
@@ -362,6 +386,9 @@ local function build_gui(player)
   local content = frame.add{
     type = "frame", name = "ac_content", style = "inside_shallow_frame_with_padding", direction = "vertical"
   }
+
+  local available_width = player.display_resolution.width / player.display_scale
+  content.style.minimal_width = math.min(920, math.max(340, available_width - 100))
 
   local controls = content.add{ type = "flow", name = "ac_controls" }
   controls.style.bottom_margin = 8
@@ -395,11 +422,11 @@ local function build_gui(player)
   local scroll = content.add{
     type = "scroll-pane", name = "ac_scroll", vertical_scroll_policy = "auto", horizontal_scroll_policy = "auto"
   }
-  scroll.style.maximal_height = 360
-  scroll.style.maximal_width = 650
-  local rows = scroll.add{ type = "table", name = "ac_rows", column_count = 6 }
-  rows.style.horizontal_spacing = 9
-  rows.style.vertical_spacing = 4
+  local available_height = player.display_resolution.height / player.display_scale
+  scroll.style.maximal_height = math.min(595, math.max(150, available_height - 245))
+  scroll.style.maximal_width = math.min(935, math.max(340, available_width - 100))
+  local list = scroll.add{ type = "flow", name = "ac_list", direction = "vertical" }
+  list.style.vertical_spacing = 4
 
   local editor = content.add{ type = "flow", name = "ac_target_editor", direction = "vertical", visible = false }
   editor.style.top_margin = 8
@@ -436,6 +463,7 @@ local function build_gui(player)
     }
   end
 
+  navigation.build(frame)
   rebuild_rows(player)
   player.set_shortcut_toggled(TOGGLE, true)
 end
@@ -443,7 +471,9 @@ end
 local function close_gui(player)
   local frame = player.gui.screen[FRAME]
   if frame then
-    player_data(player).location = frame.location
+    local data = player_data(player)
+    if not data.route then data.location = frame.location end
+    data.route = nil
     frame.destroy()
     player.set_shortcut_toggled(TOGGLE, false)
   end
@@ -550,6 +580,23 @@ script.on_event(defines.events.on_gui_click, function(event)
   elseif action == "refresh" then
     storage.machine_counts[player.force.index] = nil
     update_rows(player)
+  elseif action == "map_open" then
+    local entry = find_entry(data, element.tags.key)
+    if entry and entry_prototype(entry) then
+      navigation.open(player, frame, data, entry, entry_caption(entry, entry_prototype(entry)))
+    end
+  elseif action == "map_back" and data.route then
+    navigation.back(frame, data)
+    update_rows(player)
+  elseif (action == "map_next" or action == "map_pin") and data.route then
+    local entry = find_entry(data, data.route.key)
+    if entry then
+      if action == "map_next" then
+        navigation.next(player, frame, data, entry, entry_caption(entry, entry_prototype(entry)))
+      else
+        navigation.pin(player, data, entry)
+      end
+    end
   elseif action == "edit_target" then
     local entry = find_entry(data, element.tags.key)
     if entry then open_target_editor(frame, entry, data.unit) end
@@ -597,7 +644,7 @@ script.on_event(defines.events.on_gui_elem_changed, function(event)
     quality = (type(value) == "table" and value.quality) or "normal"
   end
   local data = player_data(player)
-  local key = entry_key(kind, name, quality)
+  local key = production.key(kind, name, quality)
   if find_entry(data, key) then return end
 
   data.items[#data.items + 1] = { key = key, kind = kind, name = name, quality = quality }
@@ -627,42 +674,6 @@ end)
 script.on_event(defines.events.on_player_removed, function(event)
   storage.players[event.player_index] = nil
 end)
-
-local machine_filters = {}
-local machine_types = {}
-for _, kind in ipairs(MACHINE_TYPES) do
-  machine_filters[#machine_filters + 1] = { filter = "type", type = kind }
-  machine_types[kind] = true
-end
-
-local function mark_machine_change(event)
-  local entity = event.entity or event.destination
-  if not (entity and entity.valid and machine_types[entity.type]) then return end
-
-  local force_cache = storage.machine_counts[entity.force.index]
-  local record = force_cache and force_cache[entity.surface.index]
-  if record then record.dirty = true end
-end
-
-for _, event in ipairs{
-  defines.events.on_built_entity,
-  defines.events.on_robot_built_entity,
-  defines.events.on_space_platform_built_entity,
-  defines.events.on_player_mined_entity,
-  defines.events.on_robot_mined_entity,
-  defines.events.on_space_platform_mined_entity,
-  defines.events.on_entity_died,
-  defines.events.script_raised_built,
-  defines.events.script_raised_revive,
-  defines.events.script_raised_destroy
-} do
-  script.on_event(event, mark_machine_change, machine_filters)
-end
-
-script.on_event({
-  defines.events.on_gui_closed,
-  defines.events.on_entity_settings_pasted
-}, mark_machine_change)
 
 script.on_event({
   defines.events.on_surface_created,

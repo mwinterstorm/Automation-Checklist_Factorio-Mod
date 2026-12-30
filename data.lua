@@ -20,3 +20,19 @@ data:extend({
     small_icon_size = 64
   }
 })
+
+data:extend({
+  {
+    type = "sprite",
+    name = "ac_production_bar",
+    filename = "__core__/graphics/white-square.png",
+    width = 10,
+    height = 10,
+    tint = { 0.48, 0.78, 0.48 }
+  }
+})
+
+data.raw["gui-style"].default.ac_production_bar = {
+  type = "image_style",
+  stretch_image_to_widget_size = true
+}
