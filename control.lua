@@ -38,6 +38,7 @@ local function player_data(player)
     data = { items = {}, surface = 0, window = 2, unit = 1, mode = 1 }
     storage.players[player.index] = data
   end
+  data.view = data.view or { grouped = true, show_completed = true, show_incomplete = true }
   return data
 end
 
@@ -74,17 +75,19 @@ local function is_checked(mode, machines, rate, target)
 end
 
 local COLUMNS = {
-  { width = 24 },
-  { width = 198, name = "item-column" },
-  { width = 66, name = "machine-column", tooltip = "machine-tooltip" },
-  { width = 100, name = "rate-column" },
-  { width = 120, name = "history-column", tooltip = "history-tooltip" },
-  { width = 76, name = "inventory-column", tooltip = "inventory-tooltip" },
-  { width = 76, name = "logistics-column", tooltip = "logistics-tooltip" },
-  { width = 104, name = "target-column" },
-  { width = 52, name = "map-column", tooltip = "map-tooltip" },
-  { width = 26 }
+  { width = 44, key = "status", title = "status-column" },
+  { width = 172, key = "name", title = "item-column" },
+  { width = 77, key = "machines", title = "machine-column", tooltip = "machine-tooltip" },
+  { width = 100, key = "rate", title = "rate-column" },
+  { width = 120, key = "history", title = "history-column", tooltip = "history-tooltip" },
+  { width = 82, key = "inventory", title = "inventory-column", tooltip = "inventory-tooltip" },
+  { width = 82, key = "logistics", title = "logistics-column", tooltip = "logistics-tooltip" },
+  { width = 104, key = "target", title = "target-column" },
+  { width = 30 },
+  { width = 30 }
 }
+
+local TABLE_WIDTH = 929
 
 local function row_flow(parent, name)
   local row = parent.add{ type = "flow", name = name, direction = "horizontal" }
@@ -100,17 +103,76 @@ local function column(parent, index, name)
   return cell
 end
 
-local function arrange_rows(list, incomplete, completed, count)
-  list.ac_incomplete.caption = { L .. "incomplete", #incomplete }
-  list.ac_completed.caption = { L .. "completed", #completed }
-  list.ac_no_incomplete.visible = #incomplete == 0
-  list.ac_no_completed.visible = #completed == 0
+local function update_headers(header, view)
+  for _, definition in ipairs(COLUMNS) do
+    if definition.key then
+      local button = header["ac_" .. definition.key].ac_sort
+      local arrow = ""
+      if view.sort == definition.key then
+        arrow = view.descending and " ▼" or " ▲"
+      end
+      button.caption = { "", { L .. definition.title }, arrow }
+    end
+  end
+end
 
-  local ordered = { list.ac_columns, list.ac_incomplete, list.ac_no_incomplete }
-  for _, row in ipairs(incomplete) do ordered[#ordered + 1] = row end
-  ordered[#ordered + 1] = list.ac_completed
-  ordered[#ordered + 1] = list.ac_no_completed
-  for _, row in ipairs(completed) do ordered[#ordered + 1] = row end
+local function sort_rows(rows, view)
+  if not view.sort then return end
+  table.sort(rows, function(left, right)
+    local a, b = left.value, right.value
+    if a == b then return left.index < right.index end
+    if a == nil then return false end
+    if b == nil then return true end
+    if view.descending then return a > b end
+    return a < b
+  end)
+end
+
+local function sort_name(player, data, entry, prototype)
+  data.names = data.names or {}
+  data.name_requests = data.name_requests or {}
+  if data.names[entry.key] == nil then
+    local request = player.request_translation(entry_caption(entry, prototype))
+    data.name_requests[request] = entry.key
+    data.names[entry.key] = false
+  end
+  return string.lower(data.names[entry.key] or entry.name:gsub("-", " "))
+end
+
+local function append_section(order, header, rows, title, visible, grouped)
+  header.visible = visible and grouped
+  if header.visible then
+    header.caption = { L .. title, #rows }
+    order[#order + 1] = header
+  end
+  for _, item in ipairs(rows) do order[#order + 1] = item.row end
+end
+
+local function arrange_rows(list, rows, view)
+  local ordered = { list.ac_no_matches }
+  list.ac_no_matches.visible = #rows == 0
+
+  if view.grouped then
+    local complete, incomplete = {}, {}
+    for _, item in ipairs(rows) do
+      local group = item.done and complete or incomplete
+      group[#group + 1] = item
+    end
+    sort_rows(complete, view)
+    sort_rows(incomplete, view)
+    if view.sort == "status" and view.descending then
+      append_section(ordered, list.ac_completed, complete, "completed", view.show_completed, #rows > 0)
+      append_section(ordered, list.ac_incomplete, incomplete, "incomplete", view.show_incomplete, #rows > 0)
+    else
+      append_section(ordered, list.ac_incomplete, incomplete, "incomplete", view.show_incomplete, #rows > 0)
+      append_section(ordered, list.ac_completed, complete, "completed", view.show_completed, #rows > 0)
+    end
+  else
+    list.ac_incomplete.visible = false
+    list.ac_completed.visible = false
+    sort_rows(rows, view)
+    for _, item in ipairs(rows) do ordered[#ordered + 1] = item.row end
+  end
 
   local children = list.children
   local positions = {}
@@ -124,9 +186,6 @@ local function arrange_rows(list, incomplete, completed, count)
       positions[child.index], positions[displaced.index] = index, old_index
     end
   end
-
-  list.ac_completed.style.top_margin = #incomplete > 0 and 12 or 5
-  list.ac_columns.visible = count > 0
 end
 
 local function update_history(graph, entry, statistics, window, unit, series)
@@ -141,7 +200,7 @@ local function update_history(graph, entry, statistics, window, unit, series)
     bar.tooltip = value > 0 and { L .. "history-bar", format_rate(value, unit) } or ""
   end
   graph.tooltip = { L .. "history-peak", window[1], format_rate(peak, unit) }
-  graph.tags = { tick = game.tick, series = series, active = #statistics > 0 }
+  graph.tags = { tick = game.tick, series = series, active = #statistics > 0, peak = peak }
   graph.visible = true
 end
 
@@ -150,8 +209,10 @@ local function update_rows(player)
   if not (frame and frame.ac_content.visible) then return end
 
   local data = player_data(player)
-  local list = frame.ac_content.ac_scroll.ac_list
-  local incomplete, completed, pending = {}, {}, {}
+  local list = frame.ac_content.ac_table_scroll.ac_table.ac_scroll.ac_list
+  local rows, pending = {}, {}
+  local view = data.view
+  local completed = 0
   local window = WINDOWS[data.window]
   local unit = UNITS[data.unit]
   local sources, networks
@@ -166,57 +227,67 @@ local function update_rows(player)
     if available then
       sources = sources or production.sources(player.force, data.surface)
       machines, rate, statistics = production.measure(entry, sources, window[2])
-      if entry.kind == "item" then
-        networks = networks or production.logistic_networks(player.force, sources)
-        held, logistics = production.stock(entry, inventory, networks)
-      end
     end
 
     local row = list["ac_row_" .. index]
     local done = is_checked(data.mode, machines, rate, entry.target)
-    local section = done and completed or incomplete
-    section[#section + 1] = row
-    row.ac_check.ac_done.state = done
-    row.ac_machines.ac_value.caption = tostring(machines)
-    row.ac_inventory.ac_value.caption = held and tostring(held) or "—"
-    row.ac_logistics.ac_value.caption = logistics and tostring(logistics) or "—"
-    row.ac_map.ac_view.enabled = machines > 0 or rate > 0
-
-    local live = row.ac_rate.ac_value
-    local row_unit = entry.kind == "fluid" and unit.belt and UNITS[1] or unit
-    live.caption = format_rate(rate, row_unit)
-    live.tooltip = {
-      L .. "rate-tooltip",
-      string.format("%.6g", rate / 60),
-      string.format("%.6g", rate),
-      string.format("%.6g", rate * 60)
-    }
-    if rate > 0 and entry.target and rate < entry.target.per_minute then
-      live.style.font_color = { 1, 0.76, 0.36 }
-    elseif rate > 0 then
-      live.style.font_color = { 0.65, 0.95, 0.55 }
-    else
-      live.style.font_color = { 0.72, 0.72, 0.72 }
-    end
-
-    local target = entry.target
-    row.ac_target.ac_goal.caption = target
-      and { L .. UNITS[target.unit].format, tostring(target.amount) }
-      or { L .. "set-target" }
-
-    local graph = row.ac_history.ac_graph
-    local previous = graph.tags
-    if previous.series ~= series then graph.visible = false end
-    if #statistics == 0 then
-      if previous.series ~= series or previous.active then
-        update_history(graph, entry, statistics, window, row_unit, series)
+    if done then completed = completed + 1 end
+    row.visible = (done and view.show_completed) or (not done and view.show_incomplete)
+    if row.visible then
+      if available and entry.kind == "item" then
+        networks = networks or production.logistic_networks(player.force, sources)
+        held, logistics = production.stock(entry, inventory, networks)
       end
-    elseif previous.series ~= series or not previous.active
-      or game.tick - previous.tick >= (data.window == 1 and 60 or 180) then
-      pending[#pending + 1] = {
-        graph = graph, entry = entry, statistics = statistics, unit = row_unit,
-        tick = previous.series == series and previous.tick or -1
+
+      local sort_values = {
+        status = done and 1 or 0, machines = machines, rate = rate, inventory = held,
+        logistics = logistics, target = entry.target and entry.target.per_minute
       }
+      local item = { row = row, done = done, index = index, value = sort_values[view.sort] }
+      if view.sort == "name" then item.value = sort_name(player, data, entry, available) end
+      rows[#rows + 1] = item
+      row.ac_check.ac_done.state = done
+      row.ac_machines.ac_value.caption = tostring(machines)
+      row.ac_inventory.ac_value.caption = held and tostring(held) or "—"
+      row.ac_logistics.ac_value.caption = logistics and tostring(logistics) or "—"
+      row.ac_map.ac_view.enabled = machines > 0 or rate > 0
+
+      local live = row.ac_rate.ac_value
+      local row_unit = entry.kind == "fluid" and unit.belt and UNITS[1] or unit
+      live.caption = format_rate(rate, row_unit)
+      live.tooltip = {
+        L .. "rate-tooltip",
+        string.format("%.6g", rate / 60),
+        string.format("%.6g", rate),
+        string.format("%.6g", rate * 60)
+      }
+      if rate > 0 and entry.target and rate < entry.target.per_minute then
+        live.style.font_color = { 1, 0.76, 0.36 }
+      elseif rate > 0 then
+        live.style.font_color = { 0.65, 0.95, 0.55 }
+      else
+        live.style.font_color = { 0.72, 0.72, 0.72 }
+      end
+
+      local target = entry.target
+      row.ac_target.ac_goal.caption = target
+        and { L .. UNITS[target.unit].format, tostring(target.amount) }
+        or { L .. "set-target" }
+
+      local graph = row.ac_history.ac_graph
+      local previous = graph.tags
+      if previous.series ~= series then graph.visible = false end
+      if #statistics == 0 then
+        if previous.series ~= series or previous.active then
+          update_history(graph, entry, statistics, window, row_unit, series)
+        end
+      elseif previous.series ~= series or not previous.active
+        or game.tick - previous.tick >= (data.window == 1 and 60 or 180) then
+        pending[#pending + 1] = {
+          graph = graph, entry = entry, statistics = statistics, unit = row_unit,
+          tick = previous.series == series and previous.tick or -1
+        }
+      end
     end
   end
 
@@ -232,8 +303,16 @@ local function update_rows(player)
     if work >= 10 then break end
   end
 
-  arrange_rows(list, incomplete, completed, #data.items)
-  frame.ac_titlebar.ac_title.caption = { L .. "title", #completed, #data.items }
+  if view.sort == "history" then
+    for _, item in ipairs(rows) do
+      local graph = item.row.ac_history.ac_graph
+      local history = graph.tags
+      if history.series == series then item.value = history.peak end
+    end
+  end
+
+  arrange_rows(list, rows, view)
+  frame.ac_titlebar.ac_title.caption = { L .. "title", completed, #data.items }
 end
 
 local function add_value(row, index, name, tooltip)
@@ -296,39 +375,32 @@ local function build_row(list, entry, index)
     tags = { ac_action = "edit_target", key = entry.key }
   }
   target.style.maximal_width = COLUMNS[8].width
-  column(row, 9, "ac_map").add{
-    type = "button", name = "ac_view", caption = { L .. "map-button" }, tooltip = { L .. "map-tooltip" },
+  local map = column(row, 9, "ac_map").add{
+    type = "sprite-button", style = "slot_button", name = "ac_view",
+    sprite = "utility/gps_map_icon", tooltip = { L .. "map-tooltip" },
     tags = { ac_action = "map_open", key = entry.key }
   }
-  column(row, 10).add{
+  map.style.size = 28
+  local remove = column(row, 10).add{
     type = "sprite-button", style = "mini_tool_button_red", sprite = "utility/trash",
     tooltip = { L .. "remove" }, tags = { ac_action = "remove", key = entry.key }
   }
+  remove.style.size = 24
 end
 
 local function rebuild_rows(player)
   local content = player.gui.screen[FRAME].ac_content
-  local list = content.ac_scroll.ac_list
+  local scroll = content.ac_table_scroll
+  local list = scroll.ac_table.ac_scroll.ac_list
   local items = player_data(player).items
   list.clear()
   content.ac_empty.visible = #items == 0
-  content.ac_scroll.visible = #items > 0
+  scroll.visible = #items > 0
 
-  local header = row_flow(list, "ac_columns")
-  for index, definition in ipairs(COLUMNS) do
-    local cell = column(header, index)
-    if definition.name then
-      cell.add{
-        type = "label", caption = { L .. definition.name }, style = "bold_label",
-        tooltip = definition.tooltip and { L .. definition.tooltip }
-      }
-    end
-  end
-
+  list.add{ type = "label", name = "ac_no_matches", caption = { L .. "no-status-matches" } }
   for _, section in ipairs{ "incomplete", "completed" } do
     local header = list.add{ type = "label", name = "ac_" .. section, style = "subheader_caption_label" }
     header.style.top_margin = 5
-    list.add{ type = "label", name = "ac_no_" .. section, caption = { L .. "section-empty" } }
   end
 
   for index, entry in ipairs(items) do build_row(list, entry, index) end
@@ -416,15 +488,45 @@ local function build_gui(player)
     selected_index = data.mode, tooltip = { L .. "mode-tooltip" }
   }
 
+  local view_options = content.add{ type = "flow", name = "ac_view_options" }
+  view_options.style.horizontal_spacing = 14
+  view_options.style.bottom_margin = 8
+  for _, option in ipairs{ "grouped", "show_completed", "show_incomplete" } do
+    view_options.add{
+      type = "checkbox", name = option, caption = { L .. option },
+      state = data.view[option], tags = { ac_view_option = option }
+    }
+  end
+
   local empty = content.add{ type = "label", name = "ac_empty", caption = { L .. "empty" } }
   empty.style.bottom_margin = 6
 
-  local scroll = content.add{
-    type = "scroll-pane", name = "ac_scroll", vertical_scroll_policy = "auto", horizontal_scroll_policy = "auto"
+  -- Scroll the header and body together horizontally, leaving headers above the vertical scrollbar.
+  local table_scroll = content.add{
+    type = "scroll-pane", name = "ac_table_scroll", vertical_scroll_policy = "never", horizontal_scroll_policy = "auto"
+  }
+  table_scroll.style.maximal_width = math.min(935, math.max(340, available_width - 100))
+  local checklist_table = table_scroll.add{ type = "flow", name = "ac_table", direction = "vertical" }
+  local header = row_flow(checklist_table, "ac_columns")
+  for index, definition in ipairs(COLUMNS) do
+    local cell = column(header, index, definition.key and "ac_" .. definition.key)
+    if definition.key then
+      cell.add{
+        type = "button", name = "ac_sort", style = "ac_sort_header",
+        tooltip = { L .. "sort-tooltip", { L .. (definition.tooltip or definition.title) } },
+        mouse_button_filter = { "left", "right" },
+        tags = { ac_action = "sort", key = definition.key }
+      }.style.width = definition.width
+    end
+  end
+  update_headers(header, data.view)
+
+  local scroll = checklist_table.add{
+    type = "scroll-pane", name = "ac_scroll", vertical_scroll_policy = "auto", horizontal_scroll_policy = "never"
   }
   local available_height = player.display_resolution.height / player.display_scale
-  scroll.style.maximal_height = math.min(595, math.max(150, available_height - 245))
-  scroll.style.maximal_width = math.min(935, math.max(340, available_width - 100))
+  scroll.style.maximal_height = math.min(595, math.max(150, available_height - 291))
+  scroll.style.width = TABLE_WIDTH
   local list = scroll.add{ type = "flow", name = "ac_list", direction = "vertical" }
   list.style.vertical_spacing = 4
 
@@ -551,9 +653,18 @@ local function gui_context(event)
 end
 
 script.on_init(initialize)
-script.on_configuration_changed(function()
+script.on_configuration_changed(function(event)
   initialize()
+  local version = event.mod_changes[script.mod_name]
+  if version and (version.old_version == "0.2.0" or version.old_version == "0.3.0") then
+    navigation.migrate_legacy_tags()
+  end
   for _, player in pairs(game.players) do
+    local data = storage.players[player.index]
+    if data then
+      data.names = nil
+      data.name_requests = nil
+    end
     if player.gui.screen[FRAME] then
       close_gui(player)
       build_gui(player)
@@ -579,6 +690,19 @@ script.on_event(defines.events.on_gui_click, function(event)
     close_gui(player)
   elseif action == "refresh" then
     storage.machine_counts[player.force.index] = nil
+    update_rows(player)
+  elseif action == "sort" then
+    local view = data.view
+    local key = element.tags.key
+    if event.button == defines.mouse_button_type.right then
+      view.sort, view.descending = nil, nil
+    elseif view.sort == key then
+      view.descending = not view.descending
+    else
+      view.sort = key
+      view.descending = key ~= "name"
+    end
+    update_headers(frame.ac_content.ac_table_scroll.ac_table.ac_columns, view)
     update_rows(player)
   elseif action == "map_open" then
     local entry = find_entry(data, element.tags.key)
@@ -611,6 +735,35 @@ script.on_event(defines.events.on_gui_click, function(event)
       table.remove(data.items, index)
       rebuild_rows(player)
     end
+  end
+end)
+
+script.on_event(defines.events.on_gui_checked_state_changed, function(event)
+  local player, _, element = gui_context(event)
+  if not player then return end
+
+  local option = element.tags.ac_view_option
+  if option then
+    player_data(player).view[option] = element.state
+    update_rows(player)
+  end
+end)
+
+script.on_event(defines.events.on_string_translated, function(event)
+  local data = storage.players[event.player_index]
+  local requests = data and data.name_requests
+  local key = requests and requests[event.id]
+  if key then
+    requests[event.id] = nil
+    data.names[key] = event.translated and event.result or false
+  end
+end)
+
+script.on_event(defines.events.on_player_locale_changed, function(event)
+  local data = storage.players[event.player_index]
+  if data then
+    data.names = nil
+    data.name_requests = nil
   end
 end)
 

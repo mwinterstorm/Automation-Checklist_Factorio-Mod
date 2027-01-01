@@ -36,3 +36,15 @@ data.raw["gui-style"].default.ac_production_bar = {
   type = "image_style",
   stretch_image_to_widget_size = true
 }
+
+data.raw["gui-style"].default.ac_sort_header = {
+  type = "button_style",
+  parent = "button",
+  height = 25,
+  top_padding = 0,
+  bottom_padding = 0,
+  left_padding = 2,
+  right_padding = 2,
+  minimal_width = 0,
+  horizontal_align = "left"
+}

@@ -2,7 +2,70 @@ local production = require("production")
 local navigation = {}
 
 local L = "automation-checklist."
-local TAG_NAME = "Automation Checklist"
+local LEGACY_TAG_NAME = "Automation Checklist"
+
+local function pin_label(kind, name, quality)
+  local label = "[" .. kind .. "=" .. name .. "]"
+  if quality and quality ~= "normal" then
+    label = label .. "[quality=" .. quality .. "]"
+  end
+  return label
+end
+
+local function position_pin(player, surface, position, label)
+  for _, pin in ipairs(player.get_pins()) do
+    if pin.surface_index == surface.index and pin.label == label then
+      local point = pin.position
+      if point and point.x == position.x and point.y == position.y then
+        return pin, false
+      end
+    end
+  end
+
+  return player.add_pin{
+    surface = surface,
+    position = position,
+    label = label,
+    always_visible = true
+  }, true
+end
+
+local function migrate_tag(tag)
+  if not tag.valid then return end
+
+  -- A shared force tag has no equivalent owner when several players use it.
+  local players = tag.force.players
+  if #players ~= 1 then return end
+  local icon = tag.icon
+  local label = icon and pin_label(icon.type or "item", icon.name, icon.quality) or LEGACY_TAG_NAME
+  local pin = position_pin(players[1], tag.surface, tag.position, label)
+  if pin and pin.valid then tag.destroy() end
+end
+
+function navigation.migrate_legacy_tags()
+  local previous_pins = storage.navigation_pins
+  if previous_pins then
+    for _, previous in pairs(previous_pins) do
+      for _, object in ipairs(previous.objects) do
+        if object.valid then object.destroy() end
+      end
+      migrate_tag(previous.tag)
+    end
+    storage.navigation_pins = nil
+    return
+  end
+
+  -- Versions before 0.3 stored these markers directly in the shared chart.
+  for _, force in pairs(game.forces) do
+    if #force.players == 1 then
+      for _, surface in pairs(game.surfaces) do
+        for _, tag in pairs(force.find_chart_tags(surface)) do
+          if tag.text == LEGACY_TAG_NAME and tag.icon then migrate_tag(tag) end
+        end
+      end
+    end
+  end
+end
 
 local function can_view(player)
   local group = player.permission_group
@@ -16,12 +79,17 @@ function navigation.build(frame)
   local location = panel.add{ type = "label", name = "ac_location", style = "bold_label" }
   location.style.maximal_width = 550
   local actions = panel.add{ type = "flow", name = "ac_actions" }
-  for _, action in ipairs{ "next", "pin", "back" } do
-    actions.add{
-      type = "button", name = "ac_" .. action, caption = { L .. "map-" .. action },
+  for _, definition in ipairs{
+    { "back", "left_arrow" }, { "next", "right_arrow" }, { "pin", "track_button_white" }
+  } do
+    local action, icon = definition[1], definition[2]
+    local button = actions.add{
+      type = "sprite-button", name = "ac_" .. action, style = "slot_button",
+      sprite = "utility/" .. icon,
       tooltip = { L .. "map-" .. action .. "-tooltip" },
       tags = { ac_action = "map_" .. action }
     }
+    button.style.size = 32
   end
 end
 
@@ -83,7 +151,7 @@ end
 
 function navigation.pin(player, data, entry)
   local group = player.permission_group
-  if group and not group.allows_action(defines.input_action.edit_custom_tag) then
+  if group and not group.allows_action(defines.input_action.add_pin) then
     player.print{ L .. "map-pin-permission" }
     return
   end
@@ -94,27 +162,15 @@ function navigation.pin(player, data, entry)
     return
   end
 
-  local force, surface, position = player.force, machine.surface, machine.position
-  local area = {
-    { position.x - 0.1, position.y - 0.1 },
-    { position.x + 0.1, position.y + 0.1 }
-  }
-  for _, tag in pairs(force.find_chart_tags(surface, area)) do
-    local icon = tag.icon
-    if tag.text == TAG_NAME and icon and (icon.type or "item") == entry.kind and icon.name == entry.name
-      and (icon.quality or "normal") == (entry.quality or "normal") then
-      player.print{ L .. "map-pin-exists" }
-      return
-    end
+  local label = pin_label(entry.kind, entry.name, entry.quality)
+  local pin, added = position_pin(player, machine.surface, machine.position, label)
+  if not (pin and pin.valid) then
+    player.print{ L .. "map-pin-missing" }
+  elseif not added then
+    player.print{ L .. "map-pin-exists" }
+  else
+    player.print{ L .. "map-pinned" }
   end
-
-  local tag = force.add_chart_tag(surface, {
-    position = position,
-    icon = { type = entry.kind, name = entry.name, quality = entry.quality },
-    text = TAG_NAME,
-    last_user = player
-  })
-  player.print{ L .. (tag and "map-pinned" or "map-pin-missing") }
 end
 
 return navigation

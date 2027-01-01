@@ -1,9 +1,9 @@
 {
   "name": "automation-checklist",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "title": "Automation Checklist",
   "author": "Mark White-Robinson",
   "factorio_version": "2.1",
-  "dependencies": ["base >= 2.1"],
-  "description": "Track automation goals, production history and stock across surfaces. Find producing machines and pin them on the map."
+  "dependencies": ["base >= 2.1.10"],
+  "description": "Track items and fluids with production targets, live rates, history graphs, stock counts and personal map pins."
 }

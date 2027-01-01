@@ -1,0 +1,23 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.4.0
+Date: 2026-12-31
+  Features:
+    - Use Factorio's personal pins for machine locations. Remove them from the Pins list below the minimap.
+    - Convert older checklist map tags to personal pins for forces with one player.
+  Compatibility:
+    - Require Factorio 2.1.10 or newer for the personal pin API.
+---------------------------------------------------------------------------------------------------
+Version: 0.3.0
+  Features:
+    - Toggle status grouping, filter completed and incomplete entries separately, and sort by column.
+  Bugfixes:
+    - Give the map and remove actions separate icons and keep column headings visible while scrolling.
+---------------------------------------------------------------------------------------------------
+Version: 0.2.0
+  Features:
+    - Add completed and incomplete sections, production history, and item counts for inventory and logistic networks.
+    - Cycle through charted producers in remote view and mark their locations.
+---------------------------------------------------------------------------------------------------
+Version: 0.1.0
+  Features:
+    - Track items and fluids with configurable production targets, live rates and surface filters.
